@@ -10,6 +10,20 @@ using Espresso
             "1 |> raw\"hello\" |> raw\"world\" |> 2"
     )
 
+    # Single-quoted string literals. Excel/Autory formulas accept BOTH ' and " as
+    # string delimiters (e.g. ='SINGLE'); previously only " was normalised, so a
+    # single-quoted literal reached Julia as an invalid multi-character Char literal
+    # ("character literal contains multiple characters"). Both now emit a raw"…" string.
+    @test XLParser._pretransform_excel_formula_string("'hello'") == "raw\"hello\""
+    @test XLParser._pretransform_excel_formula_string("x == 'SINGLE'") == "x == raw\"SINGLE\""
+    @test XLParser._pretransform_excel_formula_string("'a' & 'b'") == "raw\"a\" |> raw\"b\""
+
+    # an apostrophe inside a double-quoted string stays literal (not a delimiter)
+    @test XLParser._pretransform_excel_formula_string("\"it's\"") == "raw\"it's\""
+
+    # a double-quote inside a single-quoted string is escaped, not a string delimiter
+    @test XLParser._pretransform_excel_formula_string("'say \"hi\"'") == "raw\"say \\\"hi\\\"\""
+
     # use raw string examples without any escaping to improve readibility
     for line in readlines((@__DIR__) * "/xl_formula_string_examples.txt")
         strip(line) == "" && continue
