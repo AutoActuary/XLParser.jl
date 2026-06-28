@@ -19,22 +19,29 @@ function _pretransform_excel_formula_string(str)
     str_builder = Array{Union{String,Char},1}()
 
     i = 0
-    inquote = false
+    # The opening quote char of the string we are currently inside (`"` or `'`),
+    # or `nothing` when not inside a string. Excel/Autory formulas accept BOTH
+    # double- and single-quoted string literals (e.g. ="SINGLE" and ='SINGLE');
+    # the pyxl engine handles both, so the Julia codegen must too — otherwise a
+    # single-quoted literal reaches Julia unchanged and is parsed as a (multi-
+    # character) Char literal, raising "character literal contains multiple
+    # characters". Both quote styles are emitted as a Julia raw"…" string.
+    quotechar = nothing
     while (i += 1) <= length(chars)
 
-        # Mark the beginning of a string
-        if !inquote && chars[i] == '"'
-            inquote = true
+        # Mark the beginning of a string (double- OR single-quoted)
+        if quotechar === nothing && (chars[i] == '"' || chars[i] == '\'')
+            quotechar = chars[i]
             push!(str_builder, "raw\"")
 
-            # escaping backslashes if they are before a quote (double them up)
-        elseif inquote && chars[i] == '\\'
+            # escaping backslashes if they are before the closing quote (double them up)
+        elseif quotechar !== nothing && chars[i] == '\\'
             cnt = 1
             while (i += 1) <= length(chars) && chars[i] == '\\'
                 cnt += 1
             end
 
-            if chars[i] == '"'
+            if chars[i] == quotechar
                 push!(str_builder, "\\"^(cnt * 2))
             else
                 push!(str_builder, "\\"^(cnt))
@@ -43,15 +50,21 @@ function _pretransform_excel_formula_string(str)
             # reset our peek-forward
             i -= 1
 
-            # escaping of a quote
-        elseif inquote && (i + 1) <= length(chars) && chars[i] == '"' && chars[i + 1] == '"'
-            push!(str_builder, "\\\"")
+            # escaping of a doubled quote ("" or '') inside the string
+        elseif quotechar !== nothing && (i + 1) <= length(chars) && chars[i] == quotechar && chars[i + 1] == quotechar
+            push!(str_builder, quotechar == '"' ? "\\\"" : "'")
             i += 1
 
+            # a literal `"` inside a SINGLE-quoted string must be escaped so it
+            # does not prematurely close the Julia raw"…" we are emitting
+            # (e.g. the Excel literal 'say "hi"').
+        elseif quotechar == '\'' && chars[i] == '"'
+            push!(str_builder, "\\\"")
+
             # closing the string
-        elseif inquote && chars[i] == '"'
+        elseif quotechar !== nothing && chars[i] == quotechar
             push!(str_builder, '"')
-            inquote = false
+            quotechar = nothing
 
             # normal passthrough
         else
@@ -59,7 +72,7 @@ function _pretransform_excel_formula_string(str)
         end
 
         # bait and switch ampersand and percentage operators
-        if !inquote && i <= length(chars)
+        if quotechar === nothing && i <= length(chars)
             if str_builder[end] == '%'
                 str_builder[end] = dummy_percent
             elseif str_builder[end] == '&'
